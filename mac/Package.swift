@@ -1,5 +1,24 @@
 // swift-tools-version:5.9
+import Foundation
 import PackageDescription
+
+// The Command Line Tools toolchain ships Swift Testing as a framework (not a
+// plain module), so the test target needs explicit -F/-framework/rpath flags.
+// With full Xcode installed, Testing is auto-linked and these must be omitted.
+let cltFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+let usesCLTTesting = FileManager.default.fileExists(atPath: "\(cltFrameworks)/Testing.framework")
+
+let testSwiftSettings: [SwiftSetting] = usesCLTTesting
+    ? [.unsafeFlags(["-F", cltFrameworks])]
+    : []
+let testLinkerSettings: [LinkerSetting] = usesCLTTesting
+    ? [.unsafeFlags([
+        "-F", cltFrameworks,
+        "-framework", "Testing",
+        "-Xlinker", "-rpath", "-Xlinker", cltFrameworks,
+        "-Xlinker", "-rpath", "-Xlinker",
+        "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"])]
+    : []
 
 let package = Package(
     name: "HarmonyMirror",
@@ -36,26 +55,8 @@ let package = Package(
         .testTarget(
             name: "HarmonyKitTests",
             dependencies: ["HarmonyKit"],
-            swiftSettings: [
-                // The Command Line Tools toolchain ships Testing as a framework
-                // (not a plain module), so it needs a framework search path (-F).
-                .unsafeFlags(["-F",
-                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])
-            ],
-            linkerSettings: [
-                // Link against the Testing framework binary and add rpaths so
-                // dyld can find Testing.framework and lib_TestingInterop.dylib
-                // at runtime (Command Line Tools layout).
-                .unsafeFlags(["-F",
-                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
-                    "-framework", "Testing",
-                    "-Xlinker", "-rpath",
-                    "-Xlinker",
-                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
-                    "-Xlinker", "-rpath",
-                    "-Xlinker",
-                    "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"])
-            ]
+            swiftSettings: testSwiftSettings,
+            linkerSettings: testLinkerSettings
         ),
     ]
 )

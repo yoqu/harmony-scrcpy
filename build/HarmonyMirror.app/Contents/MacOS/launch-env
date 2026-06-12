@@ -1,2 +1,0 @@
-# Optional: pin the hdc path for the bundled app.
-export HDC="/Users/yoqu/Downloads/command-line-tools/sdk/default/openharmony/toolchains/hdc"

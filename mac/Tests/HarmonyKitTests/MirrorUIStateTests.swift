@@ -81,6 +81,22 @@ struct MirrorUIStateTests {
         #expect(root == "/repo")
     }
 
+    @Test func repoRootEnvWithoutMarkerFallsBackToWalk() {
+        let root = RepoLocator.findRepoRoot(
+            executablePath: "/repo/mac/.build/debug/HarmonyMirror",
+            env: ["HM_REPO_ROOT": "/elsewhere"],
+            fileExists: { $0 == "/repo/scripts/install_and_run.sh" })
+        #expect(root == "/repo")
+    }
+
+    @Test func repoRootEmptyEnvIsIgnored() {
+        let root = RepoLocator.findRepoRoot(
+            executablePath: "/repo/mac/.build/debug/HarmonyMirror",
+            env: ["HM_REPO_ROOT": ""],
+            fileExists: { $0 == "/repo/scripts/install_and_run.sh" })
+        #expect(root == "/repo")
+    }
+
     @Test func repoRootNotFound() {
         #expect(RepoLocator.findRepoRoot(executablePath: "/a/b/c", env: [:], fileExists: { _ in false }) == nil)
     }

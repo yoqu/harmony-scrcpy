@@ -22,3 +22,4 @@ signing/
 # runtime
 /tmp_frames/
 *.log
+/build/
