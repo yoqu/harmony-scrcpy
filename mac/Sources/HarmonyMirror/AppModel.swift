@@ -70,10 +70,6 @@ final class AppModel: ObservableObject {
     private var connectGeneration = 0
     private var teardownTask: Task<Void, Never>?
     private var realtimeActive = false
-    /// Encoded video frame size/rotation from the stream header (diagnostics only;
-    /// input mapping always uses the native display resolution).
-    private var streamSize: DisplaySize?
-    private var streamRotation = 0
 
     var hdcAvailable: Bool { hdc.config.hdcExists }
 
@@ -99,7 +95,11 @@ final class AppModel: ObservableObject {
     /// Re-resolve hdc availability (e.g. after the user installs the toolchain).
     func recheckToolchain() {
         objectWillChange.send()
-        if hdcAvailable { startDevicePolling() }
+        if hdcAvailable {
+            startDevicePolling()
+            // The poll loop sleeps before its first poll; check right away.
+            Task { await pollDevicesOnce() }
+        }
     }
 
 
@@ -208,6 +208,8 @@ final class AppModel: ObservableObject {
             } else {
                 statusText = "Device app (\(Self.bundleName)) not installed. Sign & install the HAP first."
                 state = .stopped(reason: "app not installed")
+                // Explicit Real-time mode has no fallback — guide the user instead.
+                openSetupGuide()
             }
             return
         }
@@ -240,19 +242,11 @@ final class AppModel: ObservableObject {
     private func attachRealtimeSource(serial: String, size: DisplaySize) {
         activePath = .realtime
         let source = RealtimeVideoSource(port: UInt16(Self.localPort))
-        source.onHeader = { [weak self] header in
-            Task { @MainActor in
-                guard let self else { return }
-                // IMPORTANT: input goes through `uitest`, which expects coordinates in
-                // the device's NATIVE display resolution — NOT the (downscaled) video
-                // stream resolution carried in the header. The mapper/input therefore
-                // stay at `nativeSize` (from hdc.displaySize); the header size only
-                // tells us the encoded frame dimensions (same aspect ratio), which the
-                // surface renders aspect-fit. We just note rotation for the status line.
-                self.streamSize = header.displaySize
-                self.streamRotation = header.rotation
-            }
-        }
+        // NOTE: the stream header's size/rotation are deliberately ignored.
+        // Input goes through `uitest`, which expects coordinates in the device's
+        // NATIVE display resolution — NOT the (downscaled) video stream resolution
+        // carried in the header. The mapper/input therefore stay at the size from
+        // hdc.displaySize; the surface renders the encoded frames aspect-fit.
         self.activeSource = source
         self.sourceGeneration += 1
 
