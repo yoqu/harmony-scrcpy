@@ -158,6 +158,8 @@ final class MirrorNSView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// Drags on the mirror are phone swipes — never window moves.
+    override var mouseDownCanMoveWindow: Bool { false }
 
     // MARK: - Mouse
 
