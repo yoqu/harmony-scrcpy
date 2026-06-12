@@ -58,7 +58,9 @@ struct MirrorUIStateTests {
     }
 
     @Test func autoModeIdleGlyph() {
-        #expect(MirrorUIState.modeGlyph(mode: .auto, path: .none).systemName == "bolt.badge.a")
+        let g = MirrorUIState.modeGlyph(mode: .auto, path: .none)
+        #expect(g.systemName == "bolt.badge.a")
+        #expect(g.isAutoBadged == false)
     }
 
     // MARK: Repo root discovery
