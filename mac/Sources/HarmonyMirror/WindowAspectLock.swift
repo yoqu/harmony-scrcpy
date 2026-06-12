@@ -41,23 +41,28 @@ struct WindowAspectLock: NSViewRepresentable {
             window.contentAspectRatio = aspect
             window.contentMinSize = CGSize(width: 220, height: 220 * aspect.height / aspect.width)
 
-            // Resize in place: keep the current width, fit height to the new
-            // ratio, clamped to the screen's visible frame, top edge anchored.
-            var frame = window.frame
-            let newHeight = frame.width * aspect.height / aspect.width
-            let top = frame.maxY
-            frame.size.height = newHeight
-            if let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
-                if frame.height > screen.height {
-                    let scale = screen.height / frame.height
-                    frame.size.height = screen.height
-                    frame.size.width *= scale
+            // Defer the resize out of the SwiftUI update pass: setFrame triggers
+            // hosting-view layout, which must not re-enter the render transaction.
+            DispatchQueue.main.async { [weak window] in
+                guard let window, window.frame.width > 0 else { return }
+                // Resize in place: keep the current width, fit height to the new
+                // ratio, clamped to the screen's visible frame, top edge anchored.
+                var frame = window.frame
+                frame.size.height = frame.width * aspect.height / aspect.width
+                var top = frame.maxY
+                if let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+                    top = min(top, screen.maxY)
+                    if frame.height > screen.height {
+                        let scale = screen.height / frame.height
+                        frame.size.height = screen.height
+                        frame.size.width *= scale
+                    }
+                    frame.origin.y = max(top - frame.height, screen.minY)
+                } else {
+                    frame.origin.y = top - frame.height
                 }
-                frame.origin.y = max(top - frame.height, screen.minY)
-            } else {
-                frame.origin.y = top - frame.height
+                window.setFrame(frame, display: true, animate: window.isVisible)
             }
-            window.setFrame(frame, display: true, animate: true)
         }
     }
 }
