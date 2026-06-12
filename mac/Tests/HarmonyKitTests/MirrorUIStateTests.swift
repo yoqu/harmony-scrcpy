@@ -100,4 +100,11 @@ struct MirrorUIStateTests {
     @Test func repoRootNotFound() {
         #expect(RepoLocator.findRepoRoot(executablePath: "/a/b/c", env: [:], fileExists: { _ in false }) == nil)
     }
+
+    @Test func primaryActionEnabledFlag() {
+        #expect(PrimaryAction.start(enabled: true).isEnabled == true)
+        #expect(PrimaryAction.start(enabled: false).isEnabled == false)
+        #expect(PrimaryAction.stop.isEnabled == true)
+        #expect(PrimaryAction.busy.isEnabled == false)
+    }
 }

@@ -8,7 +8,9 @@ import HarmonyKit
 @MainActor
 final class AppModel: ObservableObject {
     @Published var devices: [Device] = []
-    @Published var selectedSerial: String?
+    @Published var selectedSerial: String? {
+        didSet { if oldValue != selectedSerial { missedPolls = 0 } }
+    }
     @Published var state: SourceState = .idle {
         didSet { updateBarForStateChange() }
     }
@@ -65,6 +67,8 @@ final class AppModel: ObservableObject {
     private var fallbackTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var connectedSerial: String?
+    private var connectGeneration = 0
+    private var teardownTask: Task<Void, Never>?
     private var realtimeActive = false
     /// Encoded video frame size/rotation from the stream header (diagnostics only;
     /// input mapping always uses the native display resolution).
@@ -142,11 +146,18 @@ final class AppModel: ObservableObject {
 
     func connect(_ serial: String) async {
         disconnect()
+        connectGeneration += 1
+        let gen = connectGeneration
         isBusy = true
         statusText = "Connecting to \(serial)…"
-        defer { isBusy = false }
+        defer { if gen == connectGeneration { isBusy = false } }
+        // Let the previous session's port teardown finish so it can't race
+        // the forward we're about to create on the same local port.
+        await teardownTask?.value
+        guard gen == connectGeneration else { return }
         do {
             let size = try await hdc.displaySize(serial)
+            guard gen == connectGeneration else { return }
             self.connectedSerial = serial
             self.deviceSize = size
             self.mapper = CoordinateMapper(device: size)
@@ -156,11 +167,12 @@ final class AppModel: ObservableObject {
             case .screenshot:
                 startScreenshot(serial: serial, size: size)
             case .realtime:
-                await startRealtime(serial: serial, size: size, allowFallback: false)
+                await startRealtime(serial: serial, size: size, allowFallback: false, gen: gen)
             case .auto:
-                await startRealtime(serial: serial, size: size, allowFallback: true)
+                await startRealtime(serial: serial, size: size, allowFallback: true, gen: gen)
             }
         } catch {
+            guard gen == connectGeneration else { return }
             statusText = "Connect failed: \(error)"
             state = .stopped(reason: "\(error)")
         }
@@ -183,8 +195,9 @@ final class AppModel: ObservableObject {
 
     /// Real-time path: ensure the app is installed+foregrounded, forward the port,
     /// and connect the H.264 stream. Falls back to screenshots if requested.
-    private func startRealtime(serial: String, size: DisplaySize, allowFallback: Bool) async {
+    private func startRealtime(serial: String, size: DisplaySize, allowFallback: Bool, gen: Int) async {
         let installed = (try? await hdc.isInstalled(serial, bundle: Self.bundleName)) ?? false
+        guard gen == connectGeneration else { return }
         hapInstalled = installed
         guard installed else {
             if allowFallback {
@@ -199,14 +212,17 @@ final class AppModel: ObservableObject {
 
         try? await hdc.launchAbility(serial, bundle: Self.bundleName, ability: Self.abilityName)
         try? await hdc.removeForward(serial, localPort: Self.localPort, remotePort: Self.devicePort)
+        guard gen == connectGeneration else { return }
         do {
             try await hdc.forwardPort(serial, localPort: Self.localPort, remotePort: Self.devicePort)
         } catch {
+            guard gen == connectGeneration else { return }
             statusText = "Port forward failed: \(error)"
             if allowFallback { startScreenshot(serial: serial, size: size) }
             return
         }
 
+        guard gen == connectGeneration else { return }
         realtimeActive = true
         attachRealtimeSource(serial: serial, size: size)
         statusText = "Connecting real-time stream… tap “Start Mirroring” on the device and allow capture."
@@ -312,7 +328,9 @@ final class AppModel: ObservableObject {
         input = nil
         mapper = nil
         if let serial = connectedSerial {
-            Task { try? await hdc.removeForward(serial, localPort: Self.localPort, remotePort: Self.devicePort) }
+            teardownTask = Task {
+                try? await hdc.removeForward(serial, localPort: Self.localPort, remotePort: Self.devicePort)
+            }
         }
         connectedSerial = nil
         state = .idle

@@ -20,6 +20,15 @@ public enum PrimaryAction: Equatable, Sendable {
     case start(enabled: Bool)
     case stop
     case busy
+
+    /// Whether the primary button should be tappable.
+    public var isEnabled: Bool {
+        switch self {
+        case .start(let enabled): return enabled
+        case .stop: return true
+        case .busy: return false
+        }
+    }
 }
 
 /// Pure decision logic for the minimal control bar.

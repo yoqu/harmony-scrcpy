@@ -21,7 +21,7 @@ struct ControlBar: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(.white.opacity(0.08))
+                .strokeBorder(.primary.opacity(0.08))
         )
         .onHover { hovering in
             model.barPinnedByHover = hovering
@@ -37,7 +37,7 @@ struct ControlBar: View {
             HStack(spacing: 2) {
                 Image(systemName: glyph.systemName)
                 if glyph.isAutoBadged {
-                    Text("A").font(.system(size: 8, weight: .bold))
+                    Text("A").font(.system(size: 8, weight: .bold)).accessibilityHidden(true)
                 }
             }
             .foregroundStyle(model.activePath == .realtime ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
@@ -46,12 +46,12 @@ struct ControlBar: View {
         }
         .buttonStyle(.plain)
         .help("Connection mode")
+        .accessibilityLabel("Connection mode")
         .popover(isPresented: $model.modePopoverShown, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(MirrorMode.allCases) { m in
                     Button {
                         model.modePopoverShown = false
-                        model.scheduleBarHide()
                         guard model.mode != m else { return }
                         model.mode = m
                         if model.activeSource != nil { Task { await model.connect() } }
@@ -65,6 +65,7 @@ struct ControlBar: View {
                         .frame(minWidth: 140)
                     }
                     .buttonStyle(.plain)
+                    .disabled(model.isBusy)
                     .padding(.vertical, 4)
                     .padding(.horizontal, 6)
                 }
@@ -129,21 +130,16 @@ struct ControlBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!isPrimaryEnabled(action))
+        .disabled(!action.isEnabled)
         .help(action == .stop ? "Stop mirroring" : "Start mirroring")
-    }
-
-    private func isPrimaryEnabled(_ action: PrimaryAction) -> Bool {
-        switch action {
-        case .start(let enabled): return enabled
-        case .stop: return true
-        case .busy: return false
-        }
+        .accessibilityLabel(action == .stop ? "Stop mirroring" : "Start mirroring")
     }
 
     // MARK: Overflow menu
 
     private var actionsMenu: some View {
+        // Known limitation: NSMenu tracking blocks the main queue, so the 2s
+        // auto-hide task cannot fire while this menu is open; no pin flag needed.
         Menu {
             Menu("Switch Device") {
                 if model.devices.isEmpty {
@@ -160,6 +156,7 @@ struct ControlBar: View {
                             Text(d.displayName)
                         }
                     }
+                    .disabled(model.isBusy)
                 }
             }
             Divider()
@@ -178,5 +175,6 @@ struct ControlBar: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Actions")
+        .accessibilityLabel("More actions")
     }
 }
