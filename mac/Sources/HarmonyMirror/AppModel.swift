@@ -30,6 +30,7 @@ final class AppModel: ObservableObject {
     @Published var signingAvailable = false
     @Published var installLog = ""
     @Published var installRunning = false
+    private var installProcess: Process?
 
     /// Repository root containing scripts/install_and_run.sh, if locatable.
     let repoRoot: String? = RepoLocator.findRepoRoot(
@@ -76,6 +77,7 @@ final class AppModel: ObservableObject {
 
     private var pollTask: Task<Void, Never>?
     private var knownDevices: [String: Device] = [:]
+    private var missedPolls = 0
 
     func startDevicePolling() {
         guard pollTask == nil, hdcAvailable else { return }
@@ -102,19 +104,31 @@ final class AppModel: ObservableObject {
             if let cached = knownDevices[s] {
                 list.append(cached)
             } else {
-                let d = (try? await hdc.describe(s)) ?? Device(serial: s)
-                knownDevices[s] = d
-                list.append(d)
+                if let d = try? await hdc.describe(s) {
+                    knownDevices[s] = d
+                    list.append(d)
+                } else {
+                    list.append(Device(serial: s))
+                }
             }
         }
+        knownDevices = knownDevices.filter { serials.contains($0.key) }
         devices = list
-        if let sel = selectedSerial, !serials.contains(sel) {
-            if connectedSerial == sel {
-                disconnect()
-                statusText = "Device disconnected"
+        if let sel = selectedSerial {
+            if serials.contains(sel) {
+                missedPolls = 0
+            } else {
+                missedPolls += 1
+                if missedPolls >= 2 {
+                    missedPolls = 0
+                    if connectedSerial == sel {
+                        disconnect()
+                        statusText = "Device disconnected"
+                    }
+                    selectedSerial = serials.first
+                }
             }
-            selectedSerial = serials.first
-        } else if selectedSerial == nil {
+        } else {
             selectedSerial = serials.first
         }
     }
@@ -306,6 +320,7 @@ final class AppModel: ObservableObject {
     }
 
     private func observeState(of source: VideoSource) {
+        stateTask?.cancel()
         stateTask = Task { [weak self] in
             for await s in source.states {
                 await MainActor.run { self?.state = s }
@@ -340,6 +355,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Schedule the control bar to auto-hide after 2 s of inactivity.
+    ///
+    /// If the timer fires while pinned (hover/popover/sheet), the bar stays
+    /// visible; callers must call `scheduleBarHide()` again when unpinning
+    /// (hover exit / popover dismiss).
     func scheduleBarHide() {
         hideBarTask?.cancel()
         hideBarTask = Task { [weak self] in
@@ -422,7 +442,8 @@ final class AppModel: ObservableObject {
     }
 
     func refreshSetupChecks() async {
-        signingAvailable = Self.detectSigningMaterial(repoRoot: repoRoot)
+        let root = repoRoot
+        signingAvailable = await Task.detached { Self.detectSigningMaterial(repoRoot: root) }.value
         guard hdcAvailable, let serial = selectedSerial else {
             hapInstalled = nil
             return
@@ -457,13 +478,20 @@ final class AppModel: ObservableObject {
         process.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            guard let text = String(data: data, encoding: .utf8) else { return }
             Task { @MainActor in self?.installLog += text }
         }
         process.terminationHandler = { [weak self] p in
             Task { @MainActor in
                 guard let self else { return }
                 pipe.fileHandleForReading.readabilityHandler = nil
+                if let rest = try? pipe.fileHandleForReading.readToEnd(),
+                   let text = String(data: rest, encoding: .utf8),
+                   !text.isEmpty {
+                    self.installLog += text
+                }
+                self.installProcess = nil
                 self.installRunning = false
                 if p.terminationStatus == 0 {
                     self.installLog += "\n✅ Install finished.\n"
@@ -475,11 +503,19 @@ final class AppModel: ObservableObject {
             }
         }
         do {
+            installProcess = process
             try process.run()
         } catch {
+            installProcess = nil
             installRunning = false
             installLog += "Failed to launch installer: \(error)\n"
         }
+    }
+
+    func cancelInstall() {
+        guard let p = installProcess, p.isRunning else { return }
+        p.terminate()
+        installLog += "\n⚠️ Install cancelled.\n"
     }
 }
 
