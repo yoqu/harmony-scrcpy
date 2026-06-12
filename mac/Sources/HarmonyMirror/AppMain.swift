@@ -9,7 +9,7 @@ struct HarmonyMirrorApp: App {
         WindowGroup("Harmony Mirror") {
             ContentView()
         }
-        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
