@@ -71,6 +71,10 @@ struct ControlBar: View {
             }
             .padding(8)
         }
+        .onChange(of: model.modePopoverShown) { _, shown in
+            // Covers outside-click dismissal, which bypasses the button actions.
+            if !shown { model.scheduleBarHide() }
+        }
     }
 
     // MARK: Centered device info
