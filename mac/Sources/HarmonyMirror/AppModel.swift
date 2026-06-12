@@ -9,11 +9,43 @@ import HarmonyKit
 final class AppModel: ObservableObject {
     @Published var devices: [Device] = []
     @Published var selectedSerial: String?
-    @Published var state: SourceState = .idle
+    @Published var state: SourceState = .idle {
+        didSet { updateBarForStateChange() }
+    }
     @Published var deviceSize: DisplaySize?
     @Published var statusText: String = "Ready"
     @Published var isBusy = false
     @Published var mode: MirrorMode = .auto
+
+    // Minimal-UI state
+    @Published private(set) var activePath: ActiveVideoPath = .none
+    @Published var controlBarVisible = true
+    @Published var modePopoverShown = false
+    @Published var showSetupGuide = false
+    /// True while the pointer is over the floating bar itself (pins it open).
+    var barPinnedByHover = false
+
+    // Setup-guide state
+    @Published var hapInstalled: Bool?
+    @Published var signingAvailable = false
+    @Published var installLog = ""
+    @Published var installRunning = false
+
+    /// Repository root containing scripts/install_and_run.sh, if locatable.
+    let repoRoot: String? = RepoLocator.findRepoRoot(
+        executablePath: Bundle.main.executablePath ?? CommandLine.arguments[0])
+
+    /// Aspect ratio the window should be locked to.
+    var windowAspect: CGSize {
+        if let s = deviceSize { return CGSize(width: s.width, height: s.height) }
+        return CGSize(width: 9, height: 19.5)
+    }
+
+    /// Show the "enable real-time" hint while Auto mode has fallen back to
+    /// screenshots because the device app is missing.
+    var showsRealtimeHint: Bool {
+        mode == .auto && activePath == .screenshot && hapInstalled == false
+    }
 
     // Device-app coordinates.
     static let bundleName = "com.harmonymirror.stream"
@@ -40,28 +72,50 @@ final class AppModel: ObservableObject {
 
     var hdcAvailable: Bool { hdc.config.hdcExists }
 
-    // MARK: - Device discovery
+    // MARK: - Device discovery (background polling; no manual refresh)
 
-    func refreshDevices() async {
-        guard hdcAvailable else {
-            statusText = "hdc not found at \(hdc.config.hdcPath)"
-            return
-        }
-        do {
-            let serials = try await hdc.listTargets()
-            var described: [Device] = []
-            for s in serials {
-                if let d = try? await hdc.describe(s) {
-                    described.append(d)
-                } else {
-                    described.append(Device(serial: s))
-                }
+    private var pollTask: Task<Void, Never>?
+    private var knownDevices: [String: Device] = [:]
+
+    func startDevicePolling() {
+        guard pollTask == nil, hdcAvailable else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.pollDevicesOnce()
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
             }
-            self.devices = described
-            if selectedSerial == nil { selectedSerial = described.first?.serial }
-            statusText = described.isEmpty ? "No devices connected" : "\(described.count) device(s)"
-        } catch {
-            statusText = "Failed to list devices: \(error)"
+        }
+    }
+
+    /// Re-resolve hdc availability (e.g. after the user installs the toolchain).
+    func recheckToolchain() {
+        objectWillChange.send()
+        if hdcAvailable { startDevicePolling() }
+    }
+
+    func refreshDevices() async { await pollDevicesOnce() }
+
+    func pollDevicesOnce() async {
+        guard hdcAvailable, let serials = try? await hdc.listTargets() else { return }
+        var list: [Device] = []
+        for s in serials {
+            if let cached = knownDevices[s] {
+                list.append(cached)
+            } else {
+                let d = (try? await hdc.describe(s)) ?? Device(serial: s)
+                knownDevices[s] = d
+                list.append(d)
+            }
+        }
+        devices = list
+        if let sel = selectedSerial, !serials.contains(sel) {
+            if connectedSerial == sel {
+                disconnect()
+                statusText = "Device disconnected"
+            }
+            selectedSerial = serials.first
+        } else if selectedSerial == nil {
+            selectedSerial = serials.first
         }
     }
 
@@ -98,10 +152,26 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The one primary action: start when stopped, stop otherwise.
+    func toggleConnection() {
+        switch MirrorUIState.primaryAction(state: state,
+                                           hasDevice: selectedSerial != nil,
+                                           isBusy: isBusy) {
+        case .start(let enabled):
+            guard enabled else { return }
+            Task { await connect() }
+        case .stop:
+            disconnect()
+        case .busy:
+            break
+        }
+    }
+
     /// Real-time path: ensure the app is installed+foregrounded, forward the port,
     /// and connect the H.264 stream. Falls back to screenshots if requested.
     private func startRealtime(serial: String, size: DisplaySize, allowFallback: Bool) async {
         let installed = (try? await hdc.isInstalled(serial, bundle: Self.bundleName)) ?? false
+        hapInstalled = installed
         guard installed else {
             if allowFallback {
                 statusText = "Device app not installed — using screenshot mode. Install the HAP for real-time."
@@ -136,6 +206,7 @@ final class AppModel: ObservableObject {
     /// Create and start a RealtimeVideoSource, wiring header + state handling with
     /// automatic reconnection on unexpected drops.
     private func attachRealtimeSource(serial: String, size: DisplaySize) {
+        activePath = .realtime
         let source = RealtimeVideoSource(port: UInt16(Self.localPort))
         source.onHeader = { [weak self] header in
             Task { @MainActor in
@@ -191,6 +262,7 @@ final class AppModel: ObservableObject {
     }
 
     private func startScreenshot(serial: String, size: DisplaySize) {
+        activePath = .screenshot
         realtimeActive = false
         reconnectTask?.cancel(); reconnectTask = nil
         let source = ScreenshotVideoSource(hdc: hdc, serial: serial, device: size, maxWidth: 720)
@@ -230,12 +302,52 @@ final class AppModel: ObservableObject {
         }
         connectedSerial = nil
         state = .idle
+        activePath = .none
     }
 
     private func observeState(of source: VideoSource) {
         stateTask = Task { [weak self] in
             for await s in source.states {
                 await MainActor.run { self?.state = s }
+            }
+        }
+    }
+
+    // MARK: - Floating control bar visibility
+
+    private var hideBarTask: Task<Void, Never>?
+
+    private var barAutoHides: Bool {
+        if case .streaming = state { return true }
+        return false
+    }
+
+    private func updateBarForStateChange() {
+        if barAutoHides {
+            scheduleBarHide()
+        } else {
+            hideBarTask?.cancel()
+            controlBarVisible = true
+        }
+    }
+
+    /// Called by the mirror surface on pointer movement.
+    func noteMouseActivity(nearBottom: Bool) {
+        guard barAutoHides else { return }
+        if nearBottom {
+            if !controlBarVisible { controlBarVisible = true }
+            scheduleBarHide()
+        }
+    }
+
+    func scheduleBarHide() {
+        hideBarTask?.cancel()
+        hideBarTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.barAutoHides && !self.barPinnedByHover
+                && !self.modePopoverShown && !self.showSetupGuide {
+                self.controlBarVisible = false
             }
         }
     }
@@ -300,6 +412,74 @@ final class AppModel: ObservableObject {
     func pressHardware(_ key: NamedKey) {
         guard let input else { return }
         Task { try? await input.key(key) }
+    }
+
+    // MARK: - Setup guide (HAP install fallback)
+
+    func openSetupGuide() {
+        showSetupGuide = true
+        Task { await refreshSetupChecks() }
+    }
+
+    func refreshSetupChecks() async {
+        signingAvailable = Self.detectSigningMaterial(repoRoot: repoRoot)
+        guard hdcAvailable, let serial = selectedSerial else {
+            hapInstalled = nil
+            return
+        }
+        hapInstalled = (try? await hdc.isInstalled(serial, bundle: Self.bundleName)) ?? false
+    }
+
+    /// Signing is possible when signing/signing.env exists or DevEco already
+    /// produced a *-signed.hap build artifact.
+    nonisolated static func detectSigningMaterial(repoRoot: String?) -> Bool {
+        guard let root = repoRoot else { return false }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: "\(root)/signing/signing.env") { return true }
+        if let paths = fm.enumerator(atPath: "\(root)/device/entry/build") {
+            for case let p as String in paths where p.hasSuffix("-signed.hap") { return true }
+        }
+        return false
+    }
+
+    /// Run scripts/install_and_run.sh, streaming its output into installLog.
+    /// On success, reconnect in real-time-capable mode.
+    func runOneClickInstall() {
+        guard let root = repoRoot, let serial = selectedSerial, !installRunning else { return }
+        installRunning = true
+        installLog = ""
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["\(root)/scripts/install_and_run.sh", serial]
+        process.currentDirectoryURL = URL(fileURLWithPath: root)
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.installLog += text }
+        }
+        process.terminationHandler = { [weak self] p in
+            Task { @MainActor in
+                guard let self else { return }
+                pipe.fileHandleForReading.readabilityHandler = nil
+                self.installRunning = false
+                if p.terminationStatus == 0 {
+                    self.installLog += "\n✅ Install finished.\n"
+                    await self.refreshSetupChecks()
+                    await self.connect()
+                } else {
+                    self.installLog += "\n❌ Install failed (exit \(p.terminationStatus)). See log above.\n"
+                }
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            installRunning = false
+            installLog += "Failed to launch installer: \(error)\n"
+        }
     }
 }
 
