@@ -200,6 +200,26 @@ final class MirrorNSView: NSView {
         model?.scroll(at: p, in: bounds.size, deltaY: event.scrollingDeltaY)
     }
 
+    // MARK: - Hover tracking (drives floating-bar auto show/hide)
+
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        // View is flipped (top-left origin): the bottom edge is at y == bounds.height.
+        model?.noteMouseActivity(nearBottom: p.y > bounds.height - 120)
+    }
+
     // MARK: - Keyboard
 
     override func keyDown(with event: NSEvent) {

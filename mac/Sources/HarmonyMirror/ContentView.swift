@@ -5,125 +5,113 @@ struct ContentView: View {
     @StateObject private var model = AppModel()
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
-            ZStack {
-                Color.black
-                if model.activeSource != nil {
-                    MirrorSurfaceView(model: model)
-                } else {
-                    placeholder
-                }
-                if case .reconnecting(let reason) = model.state {
-                    overlay("Reconnecting… \(reason)")
-                } else if case .connecting = model.state {
-                    overlay("Connecting…")
+        ZStack {
+            Color.black
+            if model.activeSource != nil {
+                MirrorSurfaceView(model: model)
+            } else {
+                PlaceholderView(model: model)
+            }
+
+            if case .reconnecting(let reason) = model.state {
+                statusOverlay("Reconnecting\u{2026} \(reason)")
+            } else if case .connecting = model.state {
+                statusOverlay("Connecting\u{2026}\nIf asked on the phone, tap \u{201C}Start Mirroring\u{201D} and allow capture.")
+            }
+
+            VStack {
+                Spacer()
+                if model.controlBarVisible {
+                    ControlBar(model: model)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
-            Divider()
-            statusBar
+
+            WindowAspectLock(aspect: model.windowAspect)
+                .frame(width: 0, height: 0)
         }
-        .frame(minWidth: 380, minHeight: 640)
+        .animation(.easeInOut(duration: 0.18), value: model.controlBarVisible)
+        .ignoresSafeArea()
+        .sheet(isPresented: $model.showSetupGuide) {
+            SetupGuideView(model: model)
+        }
         .task {
-            await model.refreshDevices()
+            model.startDevicePolling()
+            await model.pollDevicesOnce()
             if model.selectedSerial != nil { await model.connect() }
         }
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            Picker("", selection: Binding(
-                get: { model.selectedSerial ?? "" },
-                set: { model.selectedSerial = $0.isEmpty ? nil : $0 }
-            )) {
-                if model.devices.isEmpty { Text("No devices").tag("") }
-                ForEach(model.devices) { d in
-                    Text(d.displayName).tag(d.serial)
-                }
-            }
-            .frame(width: 220)
-            .labelsHidden()
-
-            Button { Task { await model.refreshDevices() } } label: {
-                Image(systemName: "arrow.clockwise")
-            }.help("Refresh devices")
-
-            Button { Task { await model.connect() } } label: {
-                Image(systemName: "play.fill")
-            }.help("Connect / restart mirror")
-            .disabled(model.selectedSerial == nil || model.isBusy)
-
-            Button { model.disconnect() } label: {
-                Image(systemName: "stop.fill")
-            }.help("Disconnect")
-            .disabled(model.activeSource == nil)
-
-            Picker("", selection: $model.mode) {
-                ForEach(MirrorMode.allCases) { m in Text(m.rawValue).tag(m) }
-            }
-            .frame(width: 130)
-            .labelsHidden()
-            .help("Video mode: Auto tries real-time then falls back to screenshots")
-
-            Spacer()
-
-            Group {
-                Button { model.pressHardware(.back) } label: { Image(systemName: "chevron.backward") }
-                    .help("Back")
-                Button { model.pressHardware(.home) } label: { Image(systemName: "house") }
-                    .help("Home")
-                Button { model.pressHardware(.power) } label: { Image(systemName: "power") }
-                    .help("Power")
-            }
-            .disabled(model.activeSource == nil)
-        }
-        .padding(8)
-        .buttonStyle(.bordered)
-    }
-
-    private var statusBar: some View {
-        HStack {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 8, height: 8)
-            Text(model.statusText)
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            if let sz = model.deviceSize {
-                Text("\(sz.width)×\(sz.height)").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-    }
-
-    private var statusColor: Color {
-        switch model.state {
-        case .streaming: return .green
-        case .connecting, .reconnecting: return .yellow
-        case .idle, .stopped: return .gray
-        }
-    }
-
-    private var placeholder: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "iphone.gen3")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
-            Text(model.hdcAvailable ? "Select a device and press play" : "hdc toolchain not found")
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func overlay(_ text: String) -> some View {
-        VStack {
+    private func statusOverlay(_ text: String) -> some View {
+        VStack(spacing: 8) {
             ProgressView()
-            Text(text).font(.caption).foregroundStyle(.white)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
         }
         .padding(16)
         .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// Shown in the mirror area when nothing is streaming. Covers the fallback
+/// matrix: no hdc → install guidance; no device → connect guidance; device
+/// ready → big play button.
+private struct PlaceholderView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if !model.hdcAvailable {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                Text("hdc toolchain not found")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("Install DevEco Studio or the HarmonyOS Command Line Tools,\nor point the HDC / HM_CLT environment variable at them.\nLooked for: \(model.hdc.config.hdcPath)")
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                Button("Check Again") { model.recheckToolchain() }
+            } else if model.devices.isEmpty {
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                Text("Connect a device")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("Plug in a HarmonyOS device over USB and enable USB debugging.\nIt will appear here automatically.")
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.top, 4)
+            } else {
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                Button { model.toggleConnection() } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 44))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .disabled(model.isBusy)
+                .help("Start mirroring")
+                .accessibilityLabel("Start mirroring")
+                Text(model.statusText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(24)
     }
 }
