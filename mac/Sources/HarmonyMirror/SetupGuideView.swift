@@ -31,6 +31,7 @@ struct SetupGuideView: View {
             Divider()
             HStack {
                 Button("Re-check") { Task { await model.refreshSetupChecks() } }
+                    .disabled(model.installRunning)
                 if model.installRunning {
                     Button("Cancel Install") { model.cancelInstall() }
                 }
@@ -38,10 +39,19 @@ struct SetupGuideView: View {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
+            if model.installRunning {
+                Text("The install continues if you close this window.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(20)
         .frame(width: 480)
         .task { await model.refreshSetupChecks() }
+        .onChange(of: model.selectedSerial) { _, _ in
+            // Row 2 updates live via polling; keep row 3 (HAP check) in step.
+            Task { await model.refreshSetupChecks() }
+        }
     }
 
     private func stepRow(number: Int, ok: Bool, title: String, detail: String) -> some View {
@@ -60,9 +70,7 @@ struct SetupGuideView: View {
 
     @ViewBuilder private var hapSection: some View {
         stepRow(number: 3, ok: model.hapInstalled == true, title: "Device app installed",
-                detail: model.hapInstalled == true
-                    ? "\(AppModel.bundleName) is installed."
-                    : "The capture app is not installed on this device.")
+                detail: hapDetail)
 
         if model.hapInstalled == true {
             Text("On the phone: tap \u{201C}Start Mirroring\u{201D} and allow screen capture. Then use \u{22EF} \u{2192} Home so the Mac mirrors the real screen (capture keeps running in the background).")
@@ -89,21 +97,26 @@ struct SetupGuideView: View {
         }
     }
 
-    private var installLogView: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                Text(model.installLog)
-                    .font(.system(.caption2, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                Color.clear.frame(height: 1).id("log-end")
-            }
-            .frame(height: 140)
-            .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
-            .onChange(of: model.installLog) { _, _ in
-                proxy.scrollTo("log-end", anchor: .bottom)
-            }
+    private var hapDetail: String {
+        guard let installed = model.hapInstalled else {
+            return "Not checked yet \u{2014} connect a device first."
         }
+        return installed
+            ? "\(AppModel.bundleName) is installed."
+            : "The capture app is not installed on this device."
+    }
+
+    private var installLogView: some View {
+        ScrollView {
+            Text(model.installLog)
+                .font(.system(.caption2, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        }
+        .frame(height: 140)
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+        // Pins to the newest output while allowing the user to scroll back up.
+        .defaultScrollAnchor(.bottom)
     }
 
     private var tutorial: some View {
@@ -117,9 +130,10 @@ struct SetupGuideView: View {
                 .font(.system(.caption, design: .monospaced))
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 .textSelection(.enabled)
-            if let root = model.repoRoot {
+            if let root = model.repoRoot,
+               FileManager.default.fileExists(atPath: "\(root)/docs/SIGNING.md") {
                 Button("Open Signing Guide (docs/SIGNING.md)") {
                     NSWorkspace.shared.open(URL(fileURLWithPath: "\(root)/docs/SIGNING.md"))
                 }

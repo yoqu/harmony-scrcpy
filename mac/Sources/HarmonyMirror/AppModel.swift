@@ -498,7 +498,7 @@ final class AppModel: ObservableObject {
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
             guard let text = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor in self?.installLog += text }
+            Task { @MainActor in self?.appendInstallLog(text) }
         }
         process.terminationHandler = { [weak self] p in
             Task { @MainActor in
@@ -507,7 +507,7 @@ final class AppModel: ObservableObject {
                 if let rest = try? pipe.fileHandleForReading.readToEnd(),
                    let text = String(data: rest, encoding: .utf8),
                    !text.isEmpty {
-                    self.installLog += text
+                    self.appendInstallLog(text)
                 }
                 self.installProcess = nil
                 self.installRunning = false
@@ -527,6 +527,15 @@ final class AppModel: ObservableObject {
             installProcess = nil
             installRunning = false
             installLog += "Failed to launch installer: \(error)\n"
+        }
+    }
+
+    /// Append installer output, trimming the front so a verbose hvigor build
+    /// can't make the log view's full-string re-layout quadratically expensive.
+    private func appendInstallLog(_ text: String) {
+        installLog += text
+        if installLog.count > 64_000 {
+            installLog = "\u{2026}\n" + installLog.suffix(48_000)
         }
     }
 
