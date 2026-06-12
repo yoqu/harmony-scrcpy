@@ -5,13 +5,6 @@ import HarmonyKit
 /// Top-level observable state for the app. Owns device discovery, the active
 /// video source, and the input controller, and exposes high-level actions the
 /// mirror surface calls in response to user input.
-enum MirrorMode: String, CaseIterable, Identifiable {
-    case auto = "Auto"
-    case realtime = "Real-time"
-    case screenshot = "Screenshot"
-    var id: String { rawValue }
-}
-
 @MainActor
 final class AppModel: ObservableObject {
     @Published var devices: [Device] = []

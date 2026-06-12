@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "HarmonyMirror",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v14)
     ],
     products: [
         .library(name: "HarmonyKit", targets: ["HarmonyKit"]),
@@ -32,6 +32,30 @@ let package = Package(
         .executableTarget(
             name: "hmrt",
             dependencies: ["HarmonyKit"]
+        ),
+        .testTarget(
+            name: "HarmonyKitTests",
+            dependencies: ["HarmonyKit"],
+            swiftSettings: [
+                // The Command Line Tools toolchain ships Testing as a framework
+                // (not a plain module), so it needs a framework search path (-F).
+                .unsafeFlags(["-F",
+                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])
+            ],
+            linkerSettings: [
+                // Link against the Testing framework binary and add rpaths so
+                // dyld can find Testing.framework and lib_TestingInterop.dylib
+                // at runtime (Command Line Tools layout).
+                .unsafeFlags(["-F",
+                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-framework", "Testing",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker",
+                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker",
+                    "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"])
+            ]
         ),
     ]
 )
