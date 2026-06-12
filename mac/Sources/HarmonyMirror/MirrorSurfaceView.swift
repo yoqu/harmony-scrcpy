@@ -219,7 +219,9 @@ final class MirrorNSView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         // View is flipped (top-left origin): the bottom edge is at y == bounds.height.
-        model?.noteMouseActivity(nearBottom: p.y > bounds.height - 120)
+        // Narrow zone: the bar lives below the window, so only summon it when
+        // the pointer actually reaches the window's bottom edge.
+        model?.noteMouseActivity(nearBottom: p.y > bounds.height - 40)
     }
 
     // MARK: - Keyboard

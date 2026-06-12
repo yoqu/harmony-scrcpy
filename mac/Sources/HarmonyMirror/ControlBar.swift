@@ -1,10 +1,16 @@
 import SwiftUI
 import HarmonyKit
 
-/// Floating bottom control bar: mode status icon (left), centered device info,
-/// single start/stop button + overflow menu (right).
+/// Bottom control bar, hosted in a panel attached below the window: mode
+/// status icon (left), centered device info, single start/stop button +
+/// overflow menu (right).
 struct ControlBar: View {
     @ObservedObject var model: AppModel
+
+    private static let bottomCorners = UnevenRoundedRectangle(
+        topLeadingRadius: 0, bottomLeadingRadius: 12,
+        bottomTrailingRadius: 12, topTrailingRadius: 0,
+        style: .continuous)
 
     var body: some View {
         HStack(spacing: 12) {
@@ -17,12 +23,9 @@ struct ControlBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .frame(maxWidth: 420)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(.primary.opacity(0.08))
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThinMaterial, in: Self.bottomCorners)
+        .overlay(Self.bottomCorners.strokeBorder(.primary.opacity(0.08)))
         .onHover { hovering in
             model.barPinnedByHover = hovering
             if !hovering { model.scheduleBarHide() }

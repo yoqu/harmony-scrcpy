@@ -21,20 +21,11 @@ struct ContentView: View {
                     : "Connecting\u{2026}")
             }
 
-            VStack {
-                Spacer()
-                if model.controlBarVisible {
-                    ControlBar(model: model)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-            }
-
             WindowAspectLock(aspect: model.windowAspect)
                 .frame(width: 0, height: 0)
+            ControlBarAttachment(model: model)
+                .frame(width: 0, height: 0)
         }
-        .animation(.easeInOut(duration: 0.18), value: model.controlBarVisible)
         .ignoresSafeArea()
         .sheet(isPresented: $model.showSetupGuide) {
             SetupGuideView(model: model)
