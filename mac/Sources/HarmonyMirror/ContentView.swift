@@ -16,7 +16,9 @@ struct ContentView: View {
             if case .reconnecting(let reason) = model.state {
                 statusOverlay("Reconnecting\u{2026} \(reason)")
             } else if case .connecting = model.state {
-                statusOverlay("Connecting\u{2026}\nIf asked on the phone, tap \u{201C}Start Mirroring\u{201D} and allow capture.")
+                statusOverlay(model.activePath == .realtime
+                    ? "Connecting\u{2026}\nIf asked on the phone, tap \u{201C}Start Mirroring\u{201D} and allow capture."
+                    : "Connecting\u{2026}")
             }
 
             VStack {

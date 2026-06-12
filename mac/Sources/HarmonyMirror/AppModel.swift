@@ -85,10 +85,13 @@ final class AppModel: ObservableObject {
 
     func startDevicePolling() {
         guard pollTask == nil, hdcAvailable else { return }
+        // Sleep first: the caller does an explicit awaited initial poll, so the
+        // loop must not race it with a concurrent duplicate.
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.pollDevicesOnce()
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self else { return }
+                await self.pollDevicesOnce()
             }
         }
     }
@@ -384,7 +387,8 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let self, !Task.isCancelled else { return }
             if self.barAutoHides && !self.barPinnedByHover
-                && !self.modePopoverShown && !self.showSetupGuide {
+                && !self.modePopoverShown && !self.showSetupGuide
+                && self.controlBarVisible {
                 self.controlBarVisible = false
             }
         }
