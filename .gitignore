@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+# Swift
+mac/.build/
+mac/.swiftpm/
+*.xcodeproj
+DerivedData/
+# HarmonyOS / DevEco
+device/.hvigor/
+device/.idea/
+device/**/build/
+device/**/oh_modules/
+device/**/.cxx/
+device/**/node_modules/
+device/local.properties
+# Signing material (NEVER commit secrets)
+signing/
+*.p12
+*.cer
+*.p7b
+*.keystore
+# runtime
+/tmp_frames/
+*.log

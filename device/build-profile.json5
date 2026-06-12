@@ -1,0 +1,51 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/Users/yoqu/.ohos/config/default_device_gnsdgAjpGX4mNf0M_gYbi5WTsS41ZgBxvioawEGtuHU=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001BAA78630D13A80498BA4B1A90AC1C947EBE6F1ED7071181AA063D8BCE2D60A1E28A3C31CB112132",
+          "profile": "/Users/yoqu/.ohos/config/default_device_gnsdgAjpGX4mNf0M_gYbi5WTsS41ZgBxvioawEGtuHU=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/Users/yoqu/.ohos/config/default_device_gnsdgAjpGX4mNf0M_gYbi5WTsS41ZgBxvioawEGtuHU=.p12",
+          "storePassword": "0000001B4C0AE7168EC4930CF10A0EFC0E1DDFE2242E3DAC6E957550ACBE14850B7D8B9555CE52B59F05DF"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compatibleSdkVersion": "6.1.0(23)",
+        "compileSdkVersion": "6.1.1(24)",
+        "targetSdkVersion": "6.1.0(23)",
+        "runtimeOS": "HarmonyOS"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

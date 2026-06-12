@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "HarmonyMirror entry module" },
+    { "name": "EntryAbility_desc", "value": "Screen mirror streamer" },
+    { "name": "EntryAbility_label", "value": "HarmonyMirror" }
+  ]
+}
