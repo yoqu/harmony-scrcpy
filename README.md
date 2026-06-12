@@ -16,7 +16,7 @@ phone's screen live on macOS and control it with your mouse and keyboard.
 | Tap / double-tap / long-press | mouse click → `uitest uiInput click/doubleClick/longClick` |
 | Swipe / drag / scroll | mouse drag & wheel → `uitest uiInput swipe/drag` |
 | Text input | keyboard → `uitest uiInput text` |
-| Keys (Back / Home / Power, arrows, enter, backspace) | toolbar + keyboard → `uitest uiInput keyEvent` |
+| Keys (Back / Home / Power, arrows, enter, backspace) | ⋯ menu + keyboard → `uitest uiInput keyEvent` |
 
 The two video paths are interchangeable; **Auto** mode tries real-time and falls
 back to screenshots if the device app isn't installed/started.
@@ -47,17 +47,25 @@ bash scripts/doctor.sh
 
 # 1. Screenshot mode (works immediately, no signing/app needed)
 bash scripts/run_mac.sh          # builds + launches the macOS app
-#    Pick the device, leave mode on "Auto" → it uses screenshots until the HAP is installed.
+#    Devices are detected automatically; press ▶ to start mirroring.
+#    In "Auto" mode it uses screenshots until the device HAP is installed.
 
 # 2. Real-time mode (requires installing the signed device app)
-#    Easiest: enable DevEco auto-signing once (see docs/SIGNING.md), then:
+#    Easiest: in the app, open ⋯ → "Install Device App…" for a guided
+#    (one-click, when signing material exists) install. Or from the terminal:
 bash scripts/install_and_run.sh  # build + sign + install HAP, launch, forward port
 bash scripts/run_mac.sh          # then on the phone: "Start Mirroring" + allow capture
 ```
 
+The window is locked to the phone's aspect ratio (resize freely — no black bars).
+The floating bottom bar shows the connection-mode icon (click it to switch
+Auto / Real-time / Screenshot), the device, and a single start/stop button;
+device switching and hardware keys live in the ⋯ menu. While streaming the bar
+auto-hides; move the mouse to the bottom edge to bring it back.
+
 **Important — screen capture is system-wide.** After tapping **Start Mirroring** on
-the phone (and granting the capture prompt), press the **Home** button in the macOS
-toolbar. That backgrounds the HarmonyMirror app so the Mac shows and controls the
+the phone (and granting the capture prompt), press **Home** in the app's ⋯ menu.
+That backgrounds the HarmonyMirror app so the Mac shows and controls the
 *actual phone* (home screen, other apps), not the capture app's own UI. The stream
 keeps running in the background.
 

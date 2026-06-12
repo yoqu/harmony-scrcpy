@@ -102,7 +102,6 @@ final class AppModel: ObservableObject {
         if hdcAvailable { startDevicePolling() }
     }
 
-    func refreshDevices() async { await pollDevicesOnce() }
 
     func pollDevicesOnce() async {
         guard hdcAvailable, let serials = try? await hdc.listTargets() else { return }
