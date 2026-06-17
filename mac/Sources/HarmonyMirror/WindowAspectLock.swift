@@ -52,11 +52,14 @@ struct WindowAspectLock: NSViewRepresentable {
                 var content = window.contentRect(forFrameRect: window.frame)
                 guard content.width > 0 else { return }
                 let chromeHeight = window.frame.height - content.height
+                // Reserve room below the window for the floating control bar
+                // so it never has to overlap the chassis nav buttons.
+                let reserved = ControlBarMetrics.total
                 content.size.height = content.width * aspect.height / aspect.width
                 var top = window.frame.maxY
                 if let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
                     top = min(top, screen.maxY)
-                    let maxContentHeight = screen.height - chromeHeight
+                    let maxContentHeight = screen.height - chromeHeight - reserved
                     if content.height > maxContentHeight {
                         content.size.height = maxContentHeight
                         content.size.width = maxContentHeight * aspect.width / aspect.height
@@ -65,7 +68,7 @@ struct WindowAspectLock: NSViewRepresentable {
                 var frame = window.frameRect(forContentRect: content)
                 frame.origin.y = top - frame.height
                 if let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
-                    frame.origin.y = max(frame.origin.y, screen.minY)
+                    frame.origin.y = max(frame.origin.y, screen.minY + reserved)
                 }
                 window.setFrame(frame, display: true, animate: window.isVisible)
             }

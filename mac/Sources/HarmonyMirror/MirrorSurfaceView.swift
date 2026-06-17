@@ -164,6 +164,11 @@ final class MirrorNSView: NSView {
     // MARK: - Mouse
 
     override func mouseDown(with event: NSEvent) {
+        // A tap moves focus on the phone — abandon any in-progress composition.
+        if !markedText.isEmpty {
+            inputContext?.discardMarkedText()
+            markedText = ""
+        }
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
         mouseDownPoint = p
@@ -224,9 +229,87 @@ final class MirrorNSView: NSView {
         model?.noteMouseActivity(nearBottom: p.y > bounds.height - 40)
     }
 
-    // MARK: - Keyboard
+    // MARK: - Keyboard (IME-aware)
+
+    /// In-progress input-method composition (e.g. pinyin). Mirrored to the
+    /// model so the UI can show it — the phone can't render Mac-side marked text.
+    private var markedText = "" {
+        didSet { if oldValue != markedText { model?.composingText = markedText } }
+    }
 
     override func keyDown(with event: NSEvent) {
+        // Give the macOS input method (Pinyin, Kana, …) first shot so it can
+        // compose. Committed text then arrives via insertText(_:replacementRange:)
+        // and editing keys via doCommand(by:).
+        if inputContext?.handleEvent(event) == true { return }
         model?.handleKey(keyCode: Int(event.keyCode), characters: event.characters ?? "")
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v":
+                model?.pasteFromMac()
+                return true
+            case "k":
+                model?.hidePhoneKeyboard()
+                return true
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        inputContext?.discardMarkedText()
+        markedText = ""
+        return super.resignFirstResponder()
+    }
+}
+
+// MARK: - NSTextInputClient
+
+/// The mirror has no local text storage — the "document" lives on the phone.
+/// This conformance exists purely so macOS input methods can compose; committed
+/// strings are forwarded to the device and marked text is shown as an overlay.
+extension MirrorNSView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        markedText = ""
+        let text = (string as? NSAttributedString)?.string ?? (string as? String ?? "")
+        model?.commitText(text)
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        markedText = (string as? NSAttributedString)?.string ?? (string as? String ?? "")
+    }
+
+    func unmarkText() { markedText = "" }
+
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+
+    func markedRange() -> NSRange {
+        markedText.isEmpty ? NSRange(location: NSNotFound, length: 0)
+                           : NSRange(location: 0, length: (markedText as NSString).length)
+    }
+
+    func hasMarkedText() -> Bool { !markedText.isEmpty }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    /// Anchors the IME candidate window: bottom-center of the mirror, where the
+    /// composing-text overlay is drawn.
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window else { return .zero }
+        let local = NSRect(x: bounds.midX - 80, y: bounds.maxY - 70, width: 160, height: 24)
+        return window.convertToScreen(convert(local, to: nil))
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { 0 }
+
+    override func doCommand(by selector: Selector) {
+        model?.handleCommand(selector: NSStringFromSelector(selector))
     }
 }

@@ -18,4 +18,6 @@ target_link_libraries(streamer PUBLIC
     libnative_media_core.so
     libnative_media_codecbase.so
     libohinput.so
+    libpasteboard.so
+    libudmf.so
 )

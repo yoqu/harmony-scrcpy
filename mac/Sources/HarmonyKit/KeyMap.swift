@@ -43,6 +43,26 @@ public enum KeyTranslator {
     private static let kVK_UpArrow = 126
     private static let kVK_Enter = 76         // numpad enter
 
+    /// Map an NSTextInputClient editing-command selector name (sent through
+    /// `doCommandBySelector` when no input method consumes the key) to a
+    /// device action. Pure for testing.
+    public static func action(forSelector selector: String) -> KeyAction {
+        switch selector {
+        case "deleteBackward:": return .keyCode(HarmonyKeyCode.delete.rawValue)
+        case "deleteForward:": return .keyCode(HarmonyKeyCode.forwardDelete.rawValue)
+        case "insertNewline:", "insertLineBreak:": return .keyCode(HarmonyKeyCode.enter.rawValue)
+        case "insertTab:": return .keyCode(HarmonyKeyCode.tab.rawValue)
+        case "cancelOperation:": return .named(.back)  // Esc
+        case "moveLeft:": return .keyCode(HarmonyKeyCode.dpadLeft.rawValue)
+        case "moveRight:": return .keyCode(HarmonyKeyCode.dpadRight.rawValue)
+        case "moveUp:": return .keyCode(HarmonyKeyCode.dpadUp.rawValue)
+        case "moveDown:": return .keyCode(HarmonyKeyCode.dpadDown.rawValue)
+        case "moveToBeginningOfLine:": return .keyCode(HarmonyKeyCode.moveHome.rawValue)
+        case "moveToEndOfLine:": return .keyCode(HarmonyKeyCode.moveEnd.rawValue)
+        default: return .none
+        }
+    }
+
     public static func translate(keyCode: Int, characters: String) -> KeyAction {
         switch keyCode {
         case kVK_Delete: return .keyCode(HarmonyKeyCode.delete.rawValue)

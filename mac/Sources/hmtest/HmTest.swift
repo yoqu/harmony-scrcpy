@@ -115,4 +115,76 @@ do {
     }
 }
 
+// MARK: Key translation — NSTextInputClient editing selectors
+do {
+    t.eq(KeyTranslator.action(forSelector: "deleteBackward:"), .keyCode(HarmonyKeyCode.delete.rawValue), "sel.backspace")
+    t.eq(KeyTranslator.action(forSelector: "insertNewline:"), .keyCode(HarmonyKeyCode.enter.rawValue), "sel.enter")
+    t.eq(KeyTranslator.action(forSelector: "moveLeft:"), .keyCode(HarmonyKeyCode.dpadLeft.rawValue), "sel.left")
+    t.eq(KeyTranslator.action(forSelector: "cancelOperation:"), .named(.back), "sel.esc")
+    t.eq(KeyTranslator.action(forSelector: "noop:"), KeyAction.none, "sel.unknown")
+}
+
+// MARK: Control frame — clipboard round-trip incl. CJK
+do {
+    let frame = ControlFrame.setClipboard("你好，world 🌏")
+    let encoded = frame.encoded()
+    t.eq(Int(encoded[0]), 3, "ctl.type")
+    var dec = ControlFrameDecoder()
+    dec.append(encoded)
+    t.eq(dec.next(), frame, "ctl.roundtrip")
+    t.expect(dec.next() == nil, "ctl.drained")
+
+    // Split delivery across arbitrary boundaries (TCP fragmentation).
+    let push = ControlFrame.clipboardText("剪切板同步").encoded()
+    var dec2 = ControlFrameDecoder()
+    dec2.append(push.prefix(3))
+    t.expect(dec2.next() == nil, "ctl.partial")
+    dec2.append(push.suffix(from: 3))
+    t.eq(dec2.next(), .clipboardText("剪切板同步"), "ctl.split")
+
+    // Two frames back-to-back.
+    var dec3 = ControlFrameDecoder()
+    dec3.append(ControlFrame.clipboardText("a").encoded() + ControlFrame.clipboardText("b").encoded())
+    t.eq(dec3.next(), .clipboardText("a"), "ctl.seq0")
+    t.eq(dec3.next(), .clipboardText("b"), "ctl.seq1")
+
+    // Touch/key encodings keep the legacy layout.
+    let touch = ControlFrame.touch(action: 1, x: 640, y: 1280).encoded()
+    t.eq([UInt8](touch), [1, 1, 0, 0, 2, 128, 0, 0, 5, 0], "ctl.touch")
+    let key = ControlFrame.key(action: 0, code: 2054).encoded()
+    t.eq([UInt8](key), [2, 0, 0, 0, 8, 6], "ctl.key")
+}
+
+// MARK: Clipboard sync — echo suppression terminates the loop
+do {
+    var logic = ClipboardSyncLogic()
+    t.expect(logic.shouldSendToDevice("hello"), "clip.firstSend")
+    t.expect(!logic.shouldAdoptFromDevice("hello"), "clip.echoBack")
+    t.expect(logic.shouldAdoptFromDevice("你好"), "clip.deviceNew")
+    t.expect(!logic.shouldSendToDevice("你好"), "clip.echoForward")
+    t.expect(!logic.shouldSendToDevice(""), "clip.emptyIgnored")
+    t.expect(logic.shouldSendToDevice("next"), "clip.advance")
+
+    // uitest types by pasting — injected text must not bounce back to the Mac.
+    logic.noteInjectedText("typed中文")
+    t.expect(!logic.shouldAdoptFromDevice("typed中文"), "clip.injectedEcho")
+}
+
+// MARK: Window dump — soft keyboard visibility
+do {
+    let visible = """
+    WindowName           DisplayId Pid     WinId Type Mode Flag ZOrd Orientation [ x    y    w    h    ]
+    softKeyboard1        0         4017    3     2105 102  0    98   0           [ 0    0    1260 2720 ]
+    SCBDesktop7          0         3068    14    2001 1    0    3    0           [ 0    0    1260 2720 ]
+    """
+    let hidden = """
+    softKeyboard1        0         4017    3     2105 102  0    -1   0           [ 0    0    1260 2720 ]
+    SCBDesktop7          0         3068    14    2001 1    0    3    0           [ 0    0    1260 2720 ]
+    """
+    t.expect(WindowDump.softKeyboardVisible(visible), "kbd.visible")
+    t.expect(!WindowDump.softKeyboardVisible(hidden), "kbd.hidden")
+    t.expect(!WindowDump.softKeyboardVisible(""), "kbd.empty")
+    t.expect(!WindowDump.softKeyboardVisible("garbage output"), "kbd.garbage")
+}
+
 t.summarize()

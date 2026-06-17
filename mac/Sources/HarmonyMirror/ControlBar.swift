@@ -1,31 +1,25 @@
 import SwiftUI
 import HarmonyKit
 
-/// Bottom control bar, hosted in a panel attached below the window: mode
-/// status icon (left), centered device info, single start/stop button +
-/// overflow menu (right).
+/// Floating iOS-style capsule hosted in a panel below the phone chassis: mode
+/// status icon (left), device info, round start/stop button + overflow menu.
 struct ControlBar: View {
     @ObservedObject var model: AppModel
 
-    private static let bottomCorners = UnevenRoundedRectangle(
-        topLeadingRadius: 0, bottomLeadingRadius: 12,
-        bottomTrailingRadius: 12, topTrailingRadius: 0,
-        style: .continuous)
-
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             modeButton
-            Spacer(minLength: 8)
             deviceInfo
-            Spacer(minLength: 8)
             primaryButton
             actionsMenu
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+        .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.12)))
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial, in: Self.bottomCorners)
-        .overlay(Self.bottomCorners.strokeBorder(.primary.opacity(0.08)))
+        .contentShape(Rectangle())
         .onHover { hovering in
             model.barPinnedByHover = hovering
             if !hovering { model.scheduleBarHide() }
@@ -89,6 +83,7 @@ struct ControlBar: View {
                 .font(.caption)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .frame(maxWidth: 170)
             if model.showsRealtimeHint {
                 Button { model.openSetupGuide() } label: {
                     Label("Enable real-time", systemImage: "bolt.fill")
@@ -119,23 +114,36 @@ struct ControlBar: View {
                                                  hasDevice: model.selectedSerial != nil,
                                                  isBusy: model.isBusy)
         return Button { model.toggleConnection() } label: {
-            Group {
+            ZStack {
+                Circle().fill(primaryColor(for: action))
                 switch action {
                 case .busy:
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.mini)
                 case .start:
                     Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
                 case .stop:
                     Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
                 }
             }
-            .frame(width: 24, height: 20)
-            .contentShape(Rectangle())
+            .frame(width: 28, height: 28)
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(!action.isEnabled)
         .help(action == .stop ? "Stop mirroring" : "Start mirroring")
         .accessibilityLabel(action == .stop ? "Stop mirroring" : "Start mirroring")
+    }
+
+    private func primaryColor(for action: PrimaryAction) -> Color {
+        switch action {
+        case .start(let enabled): return enabled ? .green : Color(white: 0.45)
+        case .stop: return .red
+        case .busy: return Color(white: 0.45)
+        }
     }
 
     // MARK: Overflow menu
@@ -163,12 +171,10 @@ struct ControlBar: View {
                 }
             }
             Divider()
-            Button("Back") { model.pressHardware(.back) }
+            Button("Hide Phone Keyboard") { model.hidePhoneKeyboard() }
+                .keyboardShortcut("k")
                 .disabled(model.activeSource == nil)
-            Button("Home") { model.pressHardware(.home) }
-                .disabled(model.activeSource == nil)
-            Button("Power") { model.pressHardware(.power) }
-                .disabled(model.activeSource == nil)
+            Toggle("Auto-Hide Phone Keyboard", isOn: $model.autoHideKeyboard)
             Divider()
             Button("Install Device App…") { model.openSetupGuide() }
         } label: {

@@ -8,7 +8,10 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <vector>
 
+#include <database/udmf/udmf.h>
+#include <database/udmf/uds.h>
 #include <hilog/log.h>
 
 #undef LOG_TAG
@@ -17,6 +20,8 @@
 #define LOGE(...) OH_LOG_Print(LOG_APP, LOG_ERROR, 0x4849, LOG_TAG, __VA_ARGS__)
 
 namespace {
+constexpr uint32_t kMaxClipboardBytes = 1u << 20;
+
 int64_t nowMicros() {
     struct timespec ts {};
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -42,7 +47,71 @@ void AuthCallback(Input_InjectionStatus status) {
     LOGI("injection auth status: %{public}d", static_cast<int>(status));
     InputInjector::instance().onAuthStatus(status);
 }
+
+// Read the system pasteboard's primary plain text. Empty when there is none
+// or the read is denied (background app without READ_PASTEBOARD).
+std::string ReadPasteboardText(OH_Pasteboard *pb) {
+    if (pb == nullptr) return {};
+    std::string out;
+    int status = -1;
+    OH_UdmfData *data = OH_Pasteboard_GetData(pb, &status);
+    if (data != nullptr) {
+        if (status == 0) {
+            OH_UdsPlainText *pt = OH_UdsPlainText_Create();
+            if (pt != nullptr) {
+                if (OH_UdmfData_GetPrimaryPlainText(data, pt) == 0) {
+                    const char *content = OH_UdsPlainText_GetContent(pt);
+                    if (content != nullptr) out = content;
+                }
+                OH_UdsPlainText_Destroy(pt);
+            }
+        }
+        OH_UdmfData_Destroy(data);
+    }
+    if (status != 0) LOGE("pasteboard read failed status=%{public}d", status);
+    return out;
+}
+
+bool WritePasteboardText(OH_Pasteboard *pb, const std::string &text) {
+    if (pb == nullptr) return false;
+    bool ok = false;
+    OH_UdmfData *data = OH_UdmfData_Create();
+    OH_UdmfRecord *record = OH_UdmfRecord_Create();
+    OH_UdsPlainText *pt = OH_UdsPlainText_Create();
+    if (data != nullptr && record != nullptr && pt != nullptr &&
+        OH_UdsPlainText_SetContent(pt, text.c_str()) == 0 &&
+        OH_UdmfRecord_AddPlainText(record, pt) == 0 &&
+        OH_UdmfData_AddRecord(data, record) == 0) {
+        int rc = OH_Pasteboard_SetData(pb, data);
+        ok = (rc == 0);
+        if (!ok) LOGE("pasteboard write failed rc=%{public}d", rc);
+    }
+    if (pt != nullptr) OH_UdsPlainText_Destroy(pt);
+    if (record != nullptr) OH_UdmfRecord_Destroy(record);
+    if (data != nullptr) OH_UdmfData_Destroy(data);
+    return ok;
+}
+
+bool SendAll(int fd, const uint8_t *buf, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = ::send(fd, buf + off, n - off, MSG_NOSIGNAL);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            return false;
+        }
+        off += static_cast<size_t>(w);
+    }
+    return true;
+}
 } // namespace
+
+// Pasteboard observer trampoline (friend of InputInjector).
+void HmPasteboardChanged(void *context, Pasteboard_NotifyType type) {
+    (void)context;
+    if (type != NOTIFY_LOCAL_DATA_CHANGE) return;
+    InputInjector::instance().pushClipboardToClient();
+}
 
 InputInjector &InputInjector::instance() {
     static InputInjector s;
@@ -68,14 +137,17 @@ int InputInjector::start(int port) {
     bool expected = false;
     if (!running_.compare_exchange_strong(expected, true)) return 0;
     LOGI("input start port=%{public}d", port);
+    startClipboardWatch();
     acceptThread_ = std::thread([this, port]() { acceptLoop(port); });
     return 0;
 }
 
 void InputInjector::stop() {
     if (!running_.exchange(false)) return;
+    stopClipboardWatch();
     if (listenFd_ >= 0) { ::shutdown(listenFd_, SHUT_RDWR); ::close(listenFd_); listenFd_ = -1; }
-    if (clientFd_ >= 0) { ::shutdown(clientFd_, SHUT_RDWR); ::close(clientFd_); clientFd_ = -1; }
+    int cfd = clientFd_.exchange(-1);
+    if (cfd >= 0) { ::shutdown(cfd, SHUT_RDWR); ::close(cfd); }
     if (acceptThread_.joinable()) acceptThread_.join();
     OH_Input_CancelInjection();
 }
@@ -102,6 +174,7 @@ void InputInjector::acceptLoop(int port) {
         ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
         clientFd_ = fd;
         LOGI("input client connected");
+        pushClipboardToClient(); // initial device→Mac sync (best effort)
         handleClient(fd);
         clientFd_ = -1;
         ::close(fd);
@@ -136,10 +209,70 @@ void InputInjector::handleClient(int fd) {
             uint8_t buf[5];
             if (!readExact(fd, buf, 5)) break;
             injectKey(buf[0] == 0 ? KEY_ACTION_DOWN : KEY_ACTION_UP, readI32BE(buf + 1));
+        } else if (type == 3) { // SET_CLIPBOARD: len(4) + utf8 bytes
+            uint8_t lenBuf[4];
+            if (!readExact(fd, lenBuf, 4)) break;
+            uint32_t len = static_cast<uint32_t>(readI32BE(lenBuf));
+            if (len > kMaxClipboardBytes) { LOGE("clipboard payload too large: %{public}u", len); break; }
+            std::vector<uint8_t> payload(len);
+            if (len > 0 && !readExact(fd, payload.data(), len)) break;
+            setClipboardText(std::string(reinterpret_cast<const char *>(payload.data()), len));
         } else {
             LOGE("unknown input msg type %{public}d", type);
             break;
         }
+    }
+}
+
+// MARK: - Pasteboard bridge
+
+void InputInjector::setClipboardText(const std::string &text) {
+    {
+        std::lock_guard<std::mutex> lock(clipboardMutex_);
+        lastSetFromClient_ = text;
+    }
+    if (!WritePasteboardText(pasteboard_, text)) {
+        LOGE("setClipboardText failed (%{public}zu bytes)", text.size());
+    }
+}
+
+void InputInjector::startClipboardWatch() {
+    pasteboard_ = OH_Pasteboard_Create();
+    if (pasteboard_ == nullptr) { LOGE("OH_Pasteboard_Create failed"); return; }
+    pasteboardObserver_ = OH_PasteboardObserver_Create();
+    if (pasteboardObserver_ == nullptr) return;
+    OH_PasteboardObserver_SetData(pasteboardObserver_, nullptr, HmPasteboardChanged, nullptr);
+    int rc = OH_Pasteboard_Subscribe(pasteboard_, NOTIFY_LOCAL_DATA_CHANGE, pasteboardObserver_);
+    if (rc != 0) LOGE("pasteboard subscribe rc=%{public}d", rc);
+}
+
+void InputInjector::stopClipboardWatch() {
+    if (pasteboard_ != nullptr && pasteboardObserver_ != nullptr) {
+        OH_Pasteboard_Unsubscribe(pasteboard_, NOTIFY_LOCAL_DATA_CHANGE, pasteboardObserver_);
+    }
+    if (pasteboardObserver_ != nullptr) { OH_PasteboardObserver_Destroy(pasteboardObserver_); pasteboardObserver_ = nullptr; }
+    if (pasteboard_ != nullptr) { OH_Pasteboard_Destroy(pasteboard_); pasteboard_ = nullptr; }
+}
+
+// Push the current pasteboard text to the connected client as
+// [u8 4][u32 len][bytes]. Skips echoes of text the client itself just set.
+void InputInjector::pushClipboardToClient() {
+    int fd = clientFd_.load();
+    if (fd < 0) return;
+    std::string text = ReadPasteboardText(pasteboard_);
+    if (text.empty() || text.size() > kMaxClipboardBytes) return;
+    std::lock_guard<std::mutex> lock(clipboardMutex_);
+    if (text == lastSetFromClient_) return;
+    uint8_t header[5];
+    header[0] = 4;
+    uint32_t len = static_cast<uint32_t>(text.size());
+    header[1] = static_cast<uint8_t>(len >> 24);
+    header[2] = static_cast<uint8_t>(len >> 16);
+    header[3] = static_cast<uint8_t>(len >> 8);
+    header[4] = static_cast<uint8_t>(len);
+    if (!SendAll(fd, header, sizeof(header)) ||
+        !SendAll(fd, reinterpret_cast<const uint8_t *>(text.data()), text.size())) {
+        LOGE("clipboard push failed");
     }
 }
 

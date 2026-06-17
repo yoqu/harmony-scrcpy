@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 import HarmonyKit
 
 /// Top-level observable state for the app. Owns device discovery, the active
@@ -24,8 +25,19 @@ final class AppModel: ObservableObject {
     @Published var controlBarVisible = true
     @Published var modePopoverShown = false
     @Published var showSetupGuide = false
+    /// True while the pointer is anywhere over the window (fades traffic lights in).
+    @Published var windowHovered = false
     /// True while the pointer is over the floating bar itself (pins it open).
     var barPinnedByHover = false
+    /// In-progress IME composition (pinyin etc.), shown as an overlay because
+    /// the phone can't render Mac-side marked text.
+    @Published var composingText = ""
+    /// Auto-collapse the phone's soft keyboard whenever it pops up. The panel
+    /// is a blank (system-masked) but still tappable area in the realtime
+    /// stream, and typing happens through the Mac IME anyway.
+    @Published var autoHideKeyboard = UserDefaults.standard.bool(forKey: "autoHideKeyboard") {
+        didSet { UserDefaults.standard.set(autoHideKeyboard, forKey: "autoHideKeyboard") }
+    }
 
     // Setup-guide state
     @Published var hapInstalled: Bool?
@@ -38,10 +50,12 @@ final class AppModel: ObservableObject {
     let repoRoot: String? = RepoLocator.findRepoRoot(
         executablePath: Bundle.main.executablePath ?? CommandLine.arguments[0])
 
-    /// Aspect ratio the window should be locked to.
+    /// Aspect ratio the window should be locked to (device screen plus the
+    /// phone-chassis chrome drawn around it).
     var windowAspect: CGSize {
-        if let s = deviceSize { return CGSize(width: s.width, height: s.height) }
-        return CGSize(width: 9, height: 19.5)
+        let screen = deviceSize.map { CGSize(width: $0.width, height: $0.height) }
+            ?? CGSize(width: 9, height: 19.5)
+        return PhoneChrome.contentAspect(forScreen: screen)
     }
 
     /// Show the "enable real-time" hint while Auto mode has fallen back to
@@ -55,6 +69,8 @@ final class AppModel: ObservableObject {
     static let abilityName = "EntryAbility"
     static let devicePort = 8642
     static let localPort = 18642
+    static let controlDevicePort = 8643
+    static let controlLocalPort = 18643
 
     /// Bumped each time a new source is created so the surface re-subscribes.
     @Published private(set) var sourceGeneration = 0
@@ -70,6 +86,12 @@ final class AppModel: ObservableObject {
     private var connectGeneration = 0
     private var teardownTask: Task<Void, Never>?
     private var realtimeActive = false
+
+    // Clipboard sync (realtime mode only — rides the device app's control channel).
+    private var controlChannel: DeviceControlChannel?
+    private var clipboardLogic = ClipboardSyncLogic()
+    private var clipboardPollTask: Task<Void, Never>?
+    private var lastPasteboardChangeCount = NSPasteboard.general.changeCount
 
     var hdcAvailable: Bool { hdc.config.hdcExists }
 
@@ -164,6 +186,7 @@ final class AppModel: ObservableObject {
             self.deviceSize = size
             self.mapper = CoordinateMapper(device: size)
             self.input = InputController(hdc: hdc, serial: serial, device: size)
+            startKeyboardWatch(serial: serial)
 
             switch mode {
             case .screenshot:
@@ -228,6 +251,7 @@ final class AppModel: ObservableObject {
 
         guard gen == connectGeneration else { return }
         realtimeActive = true
+        startClipboardSync(serial: serial)
         attachRealtimeSource(serial: serial, size: size)
         statusText = "Connecting real-time stream… tap “Start Mirroring” on the device and allow capture."
 
@@ -319,18 +343,105 @@ final class AppModel: ObservableObject {
         stateTask?.cancel(); stateTask = nil
         fallbackTask?.cancel(); fallbackTask = nil
         reconnectTask?.cancel(); reconnectTask = nil
+        keyboardWatchTask?.cancel(); keyboardWatchTask = nil
+        stopClipboardSync()
         activeSource?.stop()
         activeSource = nil
         input = nil
         mapper = nil
+        pendingInput.removeAll()
+        composingText = ""
         if let serial = connectedSerial {
             teardownTask = Task {
                 try? await hdc.removeForward(serial, localPort: Self.localPort, remotePort: Self.devicePort)
+                try? await hdc.removeForward(serial, localPort: Self.controlLocalPort, remotePort: Self.controlDevicePort)
             }
         }
         connectedSerial = nil
         state = .idle
         activePath = .none
+    }
+
+    // MARK: - Phone soft keyboard
+
+    /// The IME panel is system-masked (blank) in the realtime stream but still
+    /// tappable, and typing happens through the Mac IME anyway — so offer
+    /// one-keystroke (⌘K) and automatic collapsing.
+    private var keyboardWatchTask: Task<Void, Never>?
+
+    /// Collapse the phone's soft keyboard. Back is only sent when the keyboard
+    /// is verified visible, so a stale press can't navigate back instead.
+    func hidePhoneKeyboard() {
+        guard let serial = connectedSerial else { return }
+        Task {
+            guard (try? await hdc.softKeyboardVisible(serial)) == true else { return }
+            enqueueInput(.named(.back))
+        }
+    }
+
+    private func startKeyboardWatch(serial: String) {
+        keyboardWatchTask?.cancel()
+        keyboardWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard self.autoHideKeyboard, self.connectedSerial == serial else { continue }
+                if (try? await self.hdc.softKeyboardVisible(serial)) == true,
+                   self.autoHideKeyboard, self.connectedSerial == serial {
+                    self.enqueueInput(.named(.back))
+                }
+            }
+        }
+    }
+
+    // MARK: - Clipboard sync (macOS ⇄ device pasteboard)
+
+    /// Forward the control port and keep the channel + both sync directions
+    /// running for the realtime session. Mac→device: poll NSPasteboard for
+    /// changes. Device→Mac: the device pushes pasteboard changes.
+    private func startClipboardSync(serial: String) {
+        stopClipboardSync()
+        let channel = DeviceControlChannel(port: UInt16(Self.controlLocalPort))
+        controlChannel = channel
+        channel.onClipboardText = { [weak self] text in
+            Task { @MainActor in self?.adoptDeviceClipboard(text) }
+        }
+        lastPasteboardChangeCount = NSPasteboard.general.changeCount
+        clipboardPollTask = Task { [weak self] in
+            try? await self?.hdc.removeForward(serial, localPort: Self.controlLocalPort,
+                                               remotePort: Self.controlDevicePort)
+            guard let self,
+                  (try? await self.hdc.forwardPort(serial, localPort: Self.controlLocalPort,
+                                                   remotePort: Self.controlDevicePort)) != nil else { return }
+            channel.start()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await MainActor.run { self.pushMacClipboardIfChanged() }
+            }
+        }
+    }
+
+    private func stopClipboardSync() {
+        clipboardPollTask?.cancel(); clipboardPollTask = nil
+        controlChannel?.stop(); controlChannel = nil
+    }
+
+    private func pushMacClipboardIfChanged() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != lastPasteboardChangeCount else { return }
+        lastPasteboardChangeCount = pb.changeCount
+        guard let raw = pb.string(forType: .string) else { return }
+        let text = String(raw.prefix(64_000))
+        guard clipboardLogic.shouldSendToDevice(text) else { return }
+        controlChannel?.send(.setClipboard(text))
+    }
+
+    private func adoptDeviceClipboard(_ text: String) {
+        guard clipboardLogic.shouldAdoptFromDevice(text) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        lastPasteboardChangeCount = pb.changeCount
     }
 
     private func observeState(of source: VideoSource) {
@@ -432,20 +543,93 @@ final class AppModel: ObservableObject {
     }
 
     func handleKey(keyCode: Int, characters: String) {
-        guard let input else { return }
-        let action = KeyTranslator.translate(keyCode: keyCode, characters: characters)
-        Task {
-            switch action {
-            case .text(let s): try? await input.inputText(s)
-            case .keyCode(let c): try? await input.keyCode(c)
-            case .named(let n): try? await input.key(n)
-            case .none: break
+        enqueueInput(KeyTranslator.translate(keyCode: keyCode, characters: characters))
+    }
+
+    /// Text committed by the keyboard or an input method (may be a whole
+    /// composed CJK string).
+    func commitText(_ text: String) {
+        enqueueText(text)
+    }
+
+    /// An NSTextInputClient editing command (deleteBackward:, insertNewline:, …).
+    func handleCommand(selector: String) {
+        enqueueInput(KeyTranslator.action(forSelector: selector))
+    }
+
+    /// ⌘V: type the Mac pasteboard into the focused field on the device, and
+    /// (best effort) mirror it onto the device pasteboard.
+    func pasteFromMac() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        let capped = String(text.prefix(4000))
+        if clipboardLogic.shouldSendToDevice(capped) {
+            controlChannel?.send(.setClipboard(capped))
+        }
+        enqueueText(capped)
+    }
+
+    // MARK: - Ordered input queue
+    //
+    // All key/text events funnel through one FIFO drained by a single task:
+    // injection order matches typing order (per-event `Task {}`s could reorder),
+    // and bursts of characters coalesce into one `uiInput text` round trip.
+
+    private var pendingInput: [KeyAction] = []
+    private var inputDrainTask: Task<Void, Never>?
+
+    /// Split on newlines so pasted multi-line text becomes text+Enter sequences.
+    private func enqueueText(_ text: String) {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (i, line) in lines.enumerated() {
+            if i > 0 { enqueueInput(.keyCode(HarmonyKeyCode.enter.rawValue)) }
+            if !line.isEmpty { enqueueInput(.text(String(line))) }
+        }
+    }
+
+    private func enqueueInput(_ action: KeyAction) {
+        guard input != nil else { return }
+        if case .none = action { return }
+        if case .text(let s) = action, case .text(let prev)? = pendingInput.last {
+            pendingInput[pendingInput.count - 1] = .text(prev + s)
+        } else {
+            pendingInput.append(action)
+        }
+        drainInputIfNeeded()
+    }
+
+    private func drainInputIfNeeded() {
+        guard inputDrainTask == nil else { return }
+        inputDrainTask = Task { @MainActor [weak self] in
+            while let self, !self.pendingInput.isEmpty, let input = self.input {
+                switch self.pendingInput.removeFirst() {
+                case .text(let s):
+                    // uitest injects text by pasting via the device clipboard;
+                    // keep the sync logic from echoing the keystrokes back.
+                    self.clipboardLogic.noteInjectedText(s)
+                    try? await input.inputText(s)
+                case .keyCode(let c): try? await input.keyCode(c)
+                case .named(let n): try? await input.key(n)
+                case .none: break
+                }
             }
+            self?.inputDrainTask = nil
         }
     }
 
     func pressHardware(_ key: NamedKey) {
         guard let input else { return }
+        // No HarmonyOS keycode reliably opens recents (KEYCODE_MENU is a
+        // no-op on NEXT); a slow swipe up from the bottom edge triggers the
+        // system's recent-tasks gesture instead.
+        if key == .menu, let dev = deviceSize {
+            let x = dev.width / 2
+            Task {
+                try? await input.swipe(fromX: x, fromY: dev.height - 10,
+                                       toX: x, toY: Int(Double(dev.height) * 0.70),
+                                       velocity: 600)
+            }
+            return
+        }
         Task { try? await input.key(key) }
     }
 

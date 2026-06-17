@@ -5,6 +5,20 @@ public enum NamedKey: String, Sendable {
     case back = "Back"
     case home = "Home"
     case power = "Power"
+    case menu = "Menu"
+    case volumeUp = "VolumeUp"
+    case volumeDown = "VolumeDown"
+
+    /// uitest only understands Back/Home/Power by name; the rest are sent as
+    /// raw ohos.multimodalInput keycodes.
+    var fallbackKeyCode: Int? {
+        switch self {
+        case .menu: return 2067       // KEYCODE_MENU — recent tasks / menu
+        case .volumeUp: return 16     // KEYCODE_VOLUME_UP
+        case .volumeDown: return 17   // KEYCODE_VOLUME_DOWN
+        case .back, .home, .power: return nil
+        }
+    }
 }
 
 /// Translates high-level gestures into `uitest uiInput` shell commands and runs them.
@@ -63,7 +77,11 @@ public actor InputController {
     // MARK: - Keys & text
 
     public func key(_ named: NamedKey) async throws {
-        try await uiInput("keyEvent \(named.rawValue)")
+        if let code = named.fallbackKeyCode {
+            try await keyCode(code)
+        } else {
+            try await uiInput("keyEvent \(named.rawValue)")
+        }
     }
 
     public func keyCode(_ code: Int) async throws {

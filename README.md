@@ -15,8 +15,10 @@ phone's screen live on macOS and control it with your mouse and keyboard.
 | Live screen view (no app, fallback) | `snapshot_display` screenshots (~2 fps) — works with zero install |
 | Tap / double-tap / long-press | mouse click → `uitest uiInput click/doubleClick/longClick` |
 | Swipe / drag / scroll | mouse drag & wheel → `uitest uiInput swipe/drag` |
-| Text input | keyboard → `uitest uiInput text` |
+| Text input, incl. Chinese/IME (拼音 etc.) | macOS input methods compose locally (NSTextInputClient); committed text → `uitest uiInput text` |
 | Keys (Back / Home / Power, arrows, enter, backspace) | ⋯ menu + keyboard → `uitest uiInput keyEvent` |
+| ⌘V paste Mac clipboard into the focused field | works in every mode via `uitest uiInput text` |
+| Clipboard sync with macOS | control channel :8643 (real-time mode); Mac→device always, device→Mac while the device app is foreground |
 
 The two video paths are interchangeable; **Auto** mode tries real-time and falls
 back to screenshots if the device app isn't installed/started.
@@ -38,6 +40,33 @@ back to screenshots if the device app isn't installed/started.
 
 Input is driven from the Mac via `hdc shell uitest` (system-level injection),
 independent of the video path — so control works even in screenshot mode.
+
+### Typing & clipboard
+
+- **Chinese / any IME**: type normally — composition happens on the Mac (the
+  candidate window and an on-mirror overlay show the in-progress pinyin); the
+  committed string is injected into the focused field on the phone.
+- **⌘V**: types the Mac clipboard into the focused field (all modes).
+- **Clipboard sync** (real-time mode, device app ≥ this build): copy on the
+  Mac → available to paste on the phone. Copy on the phone → lands on the Mac
+  clipboard *while the HarmonyMirror app is in the foreground on the phone*
+  (background pasteboard reads are denied without the restricted
+  `READ_PASTEBOARD` permission, which a normal signing profile can't grant).
+- Note: `uitest uiInput text` pastes through the device clipboard internally,
+  so typing from the Mac overwrites the phone's clipboard. The app suppresses
+  the resulting sync echo, but phone-local clipboard history will show typed text.
+- **The phone's soft keyboard shows as a blank area in real-time mode.**
+  HarmonyOS excludes input-method windows from capture/virtual displays at the
+  system level (the IME window is not even privacy-mode; none of the public
+  AVScreenCapture APIs can re-include it). Screenshot mode *does* capture the
+  keyboard — switch modes via the bottom-bar icon if you need to see it.
+  In practice you rarely do: composition happens on the Mac, and the committed
+  text is injected directly.
+- **⌘K collapses the phone keyboard** (the blank-but-tappable panel). It only
+  sends Back after verifying the keyboard is actually up, so it can't navigate
+  back by mistake. ⋯ menu → *Auto-Hide Phone Keyboard* dismisses it
+  automatically a moment after it pops up (off by default); the focused text
+  field keeps accepting Mac-side input either way.
 
 ## Quick start
 

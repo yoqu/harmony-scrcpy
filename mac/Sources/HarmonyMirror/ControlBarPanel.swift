@@ -1,6 +1,16 @@
 import SwiftUI
 import AppKit
 
+/// Shared geometry for the floating control-bar panel, also used by
+/// WindowAspectLock to reserve room below the window so the bar never covers
+/// the chassis navigation buttons.
+enum ControlBarMetrics {
+    static let height: CGFloat = 60
+    /// Visual gap between the chassis bottom edge and the floating capsule.
+    static let gap: CGFloat = 8
+    static var total: CGFloat { height + gap }
+}
+
 /// Hosts the control bar in a borderless child window attached directly BELOW
 /// the main window's bottom edge, so it never covers the mirrored phone screen.
 /// Visibility follows `model.controlBarVisible` (always shown while not
@@ -17,7 +27,6 @@ struct ControlBarAttachment: NSViewRepresentable {
     }
 
     final class AttachmentView: NSView {
-        private static let barHeight: CGFloat = 56
 
         private let model: AppModel
         private var panel: NSPanel?
@@ -51,7 +60,8 @@ struct ControlBarAttachment: NSViewRepresentable {
             p.hasShadow = true
             p.becomesKeyOnlyIfNeeded = true
             p.alphaValue = 0
-            p.contentView = NSHostingView(rootView: ControlBar(model: model))
+            // The pill floats over/near the black chassis — always dark.
+            p.contentView = NSHostingView(rootView: ControlBar(model: model).colorScheme(.dark))
             // Child windows track the parent's moves automatically; only
             // resizes change our width, handled below.
             window.addChildWindow(p, ordered: .above)
@@ -66,14 +76,14 @@ struct ControlBarAttachment: NSViewRepresentable {
 
         private func reposition() {
             guard let window, let panel else { return }
-            var y = window.frame.minY - Self.barHeight
+            var y = window.frame.minY - ControlBarMetrics.total
             if let screen = window.screen?.visibleFrame {
                 y = max(y, screen.minY) // keep the bar reachable near the Dock
             }
             panel.setFrame(NSRect(x: window.frame.minX,
                                   y: y,
                                   width: window.frame.width,
-                                  height: Self.barHeight),
+                                  height: ControlBarMetrics.height),
                            display: true)
         }
 

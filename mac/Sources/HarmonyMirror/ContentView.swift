@@ -6,26 +6,40 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Color.black
-            if model.activeSource != nil {
-                MirrorSurfaceView(model: model)
-            } else {
-                PlaceholderView(model: model)
-            }
+            PhoneChassisView(model: model) {
+                ZStack {
+                    Color.black
+                    if model.activeSource != nil {
+                        MirrorSurfaceView(model: model)
+                    } else {
+                        PlaceholderView(model: model)
+                    }
 
-            if case .reconnecting(let reason) = model.state {
-                statusOverlay("Reconnecting\u{2026} \(reason)")
-            } else if case .connecting = model.state {
-                statusOverlay(model.activePath == .realtime
-                    ? "Connecting\u{2026}\nIf asked on the phone, tap \u{201C}Start Mirroring\u{201D} and allow capture."
-                    : "Connecting\u{2026}")
+                    if !model.composingText.isEmpty {
+                        composingOverlay(model.composingText)
+                    }
+
+                    if case .reconnecting(let reason) = model.state {
+                        statusOverlay("Reconnecting\u{2026} \(reason)")
+                    } else if case .connecting = model.state {
+                        statusOverlay(model.activePath == .realtime
+                            ? "Connecting\u{2026}\nIf asked on the phone, tap \u{201C}Start Mirroring\u{201D} and allow capture."
+                            : "Connecting\u{2026}")
+                    }
+                }
             }
+            // The chassis is a dark object regardless of system appearance;
+            // secondary text/materials inside the screen must resolve dark.
+            .colorScheme(.dark)
 
             WindowAspectLock(aspect: model.windowAspect)
                 .frame(width: 0, height: 0)
             ControlBarAttachment(model: model)
                 .frame(width: 0, height: 0)
+            WindowChromeConfigurator(model: model)
+                .frame(width: 0, height: 0)
         }
+        .onHover { model.windowHovered = $0 }
         .ignoresSafeArea()
         .sheet(isPresented: $model.showSetupGuide) {
             SetupGuideView(model: model)
@@ -35,6 +49,23 @@ struct ContentView: View {
             await model.pollDevicesOnce()
             if model.selectedSerial != nil { await model.connect() }
         }
+    }
+
+    /// In-progress IME composition (pinyin etc.) — the phone can't show
+    /// Mac-side marked text, so surface it here above the bottom edge.
+    private func composingOverlay(_ text: String) -> some View {
+        VStack {
+            Spacer()
+            Text(text)
+                .font(.system(size: 15))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.75), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.25)))
+                .padding(.bottom, 56)
+        }
+        .allowsHitTesting(false)
     }
 
     private func statusOverlay(_ text: String) -> some View {
